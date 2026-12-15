@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1INCH claims</title>
+
+<h1>1INCH claims</h1>
+<p>Check wave 1 and wave 2 airdrops on Ethereum mainnet.</p>
+<p>
+  <label for="wallet">Wallet:</label>
+  <select id="wallet"><option>No wallet detected</option></select>
+  <button id="connect">Connect wallet</button>
+  <button id="check" disabled>Check claims</button>
+  <button id="network" hidden>Switch to Ethereum</button>
+</p>
+<p>
+  <label for="rpc">Ethereum RPC (optional fallback):</label>
+  <input id="rpc" type="url" size="45" placeholder="https://your-ethereum-rpc.example">
+</p>
+<p id="account">Not connected.</p>
+<p id="status" role="status">Connect a browser wallet to begin.</p>
+
+<section id="wave1">
+  <h2>Wave 1</h2>
+  <p><a href="https://etherscan.io/address/0xE295aD71242373C37C5FdA7B57F26f9eA1088AFe#writeContract" target="_blank" rel="noopener noreferrer">Contract on Etherscan</a></p>
+  <p class="result">Not checked.</p>
+  <button class="claim" hidden>Claim wave 1</button>
+  <p class="transaction"></p>
+  <details hidden><summary>Claim details (for Etherscan)</summary><pre></pre></details>
+</section>
+
+<section id="wave2">
+  <h2>Wave 2</h2>
+  <p><a href="https://etherscan.io/address/0x4ee7c0F5480Eb1EDd8902a5E8b991ed52992d5f5#writeContract" target="_blank" rel="noopener noreferrer">Contract on Etherscan</a></p>
+  <p class="result">Not checked.</p>
+  <button class="claim" hidden>Claim wave 2</button>
+  <p class="transaction"></p>
+  <details hidden><summary>Claim details (for Etherscan)</summary><pre></pre></details>
+</section>
+<noscript><p>JavaScript is needed to connect a wallet and check claims.</p></noscript>
+
+<script>
+const $ = id => document.getElementById(id);
+const waves = [
+  { id: 'wave1', contract: '0xe295ad71242373c37c5fda7b57f26f9ea1088afe', root: '0x8f5e89c2eddd353484e0eb5edbc54d86c46b6438982efbfdc2069798c5850e70' },
+  { id: 'wave2', contract: '0x4ee7c0f5480eb1edd8902a5e8b991ed52992d5f5', root: '0xbaa75409fd78b9b6a76f5579860286ba35adbfde69ebf84c72bf3d6044e8df6a' }
+];
+const wallets = [];
+let provider, account, revision = 0;
+const word = value => BigInt(value).toString(16).padStart(64, '0');
+const message = error => error.code === 4001 ? 'Cancelled in wallet.' : (error.message || 'Wallet request failed.');
+const call = (wallet, wave, data, from) => read(wallet, 'eth_call', [{ to: wave.contract, data, ...(from ? { from } : {}) }, 'latest']);
+
+async function read(wallet, method, params) {
+  let timer;
+  try {
+    return await Promise.race([
+      wallet.request({ method, params }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Wallet RPC timed out.')), 15000); })
+    ]);
+  } catch (error) {
+    const endpoint = $('rpc').value.trim();
+    if (!endpoint || error.code === 4001) throw error;
+    const url = new URL(endpoint);
+    if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Enter an HTTP or HTTPS Ethereum RPC URL.');
+    async function request(rpcMethod, rpcParams) {
+      const response = await fetch(url.href, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: rpcMethod, params: rpcParams }),
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!response.ok) throw new Error('Fallback RPC returned HTTP ' + response.status + '.');
+      const data = await response.json();
+      if (data.error) throw new Error(data.error.message || 'Fallback RPC request failed.');
+      if (!Object.hasOwn(data, 'result')) throw new Error('Invalid fallback RPC response.');
+      return data.result;
+    }
+    if (BigInt(await request('eth_chainId', [])) !== 1n) throw new Error('Fallback RPC must be Ethereum mainnet.');
+    return await request(method, params);
+  } finally { clearTimeout(timer); }
+}
+
+function amount(value) {
+  const digits = BigInt(value).toString().padStart(19, '0');
+  const fraction = digits.slice(-18).replace(/0+$/, '');
+  return digits.slice(0, -18) + (fraction ? '.' + fraction : '') + ' 1INCH';
+}
+
+function calldata(claim, address) {
+  return '0x2e7ba6ef' + word(claim.index) + address.slice(2).toLowerCase().padStart(64, '0') +
+    word(claim.amount) + word(128) + word(claim.proof.length) + claim.proof.map(p => p.slice(2)).join('');
+}
+
+function reset() {
+  revision++;
+  $('check').disabled = !account;
+  $('account').textContent = account || 'Not connected.';
+  $('network').hidden = true;
+  for (const wave of waves) {
+    wave.claim = null;
+    const section = $(wave.id);
+    section.querySelector('.result').textContent = 'Not checked.';
+    section.querySelector('.claim').hidden = true;
+    section.querySelector('.claim').disabled = false;
+    section.querySelector('.transaction').replaceChildren();
+    section.querySelector('details').hidden = true;
+    section.querySelector('pre').textContent = '';
+  }
+}
+
+function accountsChanged(accounts) {
+  account = accounts[0] || null;
+  reset();
+  $('status').textContent = account ? 'Connected. Click Check claims.' : 'Wallet disconnected.';
+}
+function chainChanged() { reset(); $('status').textContent = 'Network changed. Check claims again on Ethereum mainnet.'; }
+function disconnect() { accountsChanged([]); }
+$('rpc').oninput = () => { reset(); $('status').textContent = 'RPC changed. Check claims again.'; };
+function addWallet(wallet, name) {
+  if (wallets.some(w => w.provider === wallet)) return;
+  if (!wallets.length) $('wallet').replaceChildren();
+  wallets.push({ provider: wallet });
+  $('wallet').add(new Option(name, String(wallets.length - 1)));
+}
+window.addEventListener('eip6963:announceProvider', event => addWallet(event.detail.provider, event.detail.info.name));
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+if (window.ethereum) addWallet(window.ethereum, 'Browser wallet');
+
+$('wallet').onchange = () => {
+  if (provider?.removeListener) {
+    provider.removeListener('accountsChanged', accountsChanged);
+    provider.removeListener('chainChanged', chainChanged);
+    provider.removeListener('disconnect', disconnect);
+  }
+  provider = null; account = null; reset();
+  $('status').textContent = 'Connect the selected wallet.';
+};
+$('connect').onclick = async () => {
+  $('connect').disabled = true;
+  $('wallet').disabled = true;
+  try {
+    $('wallet').onchange();
+    provider = wallets[Number($('wallet').value)]?.provider;
+    if (!provider) throw new Error('No browser wallet found. Install or enable an Ethereum wallet, then refresh.');
+    provider.on?.('accountsChanged', accountsChanged);
+    provider.on?.('chainChanged', chainChanged);
+    provider.on?.('disconnect', disconnect);
+    accountsChanged(await provider.request({ method: 'eth_requestAccounts' }));
+  } catch (error) { $('status').textContent = message(error); }
+  finally { $('connect').disabled = false; $('wallet').disabled = false; }
+};
+$('network').onclick = async () => {
+  try { await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x1' }] }); chainChanged(); }
+  catch (error) { $('status').textContent = message(error); }
+};
+
+async function mainnet(wallet) {
+  if (BigInt(await wallet.request({ method: 'eth_chainId' })) !== 1n) {
+    $('network').hidden = false;
+    throw new Error('Switch your wallet to Ethereum mainnet, then check again.');
+  }
+}
+async function validate(wallet, wave, claim, address) {
+  if ((await call(wallet, wave, '0x2eb4a7ab')).toLowerCase() !== wave.root) throw new Error('Contract root does not match claim data.');
+  const claimed = BigInt(await call(wallet, wave, '0x9e34070f' + word(claim.index))) !== 0n;
+  if (!claimed) await call(wallet, wave, calldata(claim, address), address);
+  return claimed;
+}
+async function load(wave, address) {
+  const prefix = address.slice(2, 4).toLowerCase();
+  const path = wave.id + '/claims/' + prefix + '.json';
+  wave.data ||= {};
+  if (!wave.data[prefix]) wave.data[prefix] = fetch(path).then(async response => {
+    if (!response.ok) throw new Error('Could not load claims (HTTP ' + response.status + ').');
+    const data = await response.json();
+    if (data.merkleRoot !== wave.root) throw new Error('Claim file root mismatch.');
+    return data.claims;
+  }).catch(error => { delete wave.data[prefix]; throw error; });
+  return wave.data[prefix];
+}
+
+$('check').onclick = async () => {
+  reset();
+  const version = revision, address = account, wallet = provider;
+  if (!address || !wallet) return;
+  $('check').disabled = true;
+  $('status').textContent = 'Checking claims…';
+  let failed = false;
+  try {
+    await mainnet(wallet);
+    for (const wave of waves) {
+      const section = $(wave.id), result = section.querySelector('.result');
+      if (version !== revision) return;
+      result.textContent = 'Checking…';
+      try {
+        const claims = await load(wave, address);
+        if (version !== revision) return;
+        const key = Object.keys(claims).find(a => a.toLowerCase() === address.toLowerCase());
+        if (!key) { result.textContent = 'Not eligible for this wave.'; continue; }
+        const claim = claims[key];
+        const claimed = await validate(wallet, wave, claim, address);
+        if (version !== revision) return;
+        result.textContent = (claimed ? 'Already claimed: ' : 'Claimable: ') + amount(claim.amount);
+        wave.claim = claim;
+        section.querySelector('.claim').hidden = claimed;
+        section.querySelector('details').hidden = false;
+        section.querySelector('pre').textContent = JSON.stringify({ index: claim.index, account: address, amount: BigInt(claim.amount).toString(), merkleProof: claim.proof }, null, 2);
+      } catch (error) {
+        if (version !== revision) return;
+        failed = true; result.textContent = 'Unable to check: ' + message(error);
+      }
+    }
+    if (version === revision) $('status').textContent = failed ? 'Some checks failed. Try Check claims again.' : '';
+  } catch (error) { if (version === revision) $('status').textContent = message(error); }
+  finally { if (version === revision) $('check').disabled = false; }
+};
+
+for (const wave of waves) $(wave.id).querySelector('.claim').onclick = async () => {
+  const button = $(wave.id).querySelector('.claim');
+  const version = revision, wallet = provider, address = account, claim = wave.claim;
+  button.disabled = true;
+  try {
+    await mainnet(wallet);
+    const accounts = await wallet.request({ method: 'eth_accounts' });
+    if (accounts[0]?.toLowerCase() !== address.toLowerCase()) throw new Error('Wallet account changed. Check claims again.');
+    if (await validate(wallet, wave, claim, address)) throw new Error('This claim has already been claimed. Check again.');
+    if (version !== revision) return;
+    const hash = await wallet.request({ method: 'eth_sendTransaction', params: [{ from: address, to: wave.contract, data: calldata(claim, address), value: '0x0' }] });
+    if (version !== revision) return;
+    const link = document.createElement('a');
+    link.href = 'https://etherscan.io/tx/' + hash;
+    link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'View transaction on Etherscan';
+    $(wave.id).querySelector('.transaction').replaceChildren(link);
+    $(wave.id).querySelector('.result').textContent = 'Transaction submitted. Check claims again after confirmation.';
+    button.hidden = true;
+  } catch (error) { if (version === revision) $('status').textContent = message(error); }
+  finally { if (version === revision) button.disabled = false; }
+};
+</script>
+</html>
